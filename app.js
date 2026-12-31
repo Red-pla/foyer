@@ -7,6 +7,7 @@ import { DEMO } from './store.js';
 import { buildDemo, complete, demoPhrase, switchMode } from './demo.js';
 import { newPhrase, newCode, cleanPhrase, cleanCode } from './crypto.js';
 
+export const VERSION = '0.4.1'; // la même que dans sw.js
 const IDLE = 120_000, IDLE_SETUP = 600_000, WARN = 20_000;
 const root = document.getElementById('app'), cover = document.getElementById('cover');
 let session = null, limit = 0, last = Date.now();
@@ -43,7 +44,11 @@ addEventListener('pagehide', () => { if (limit) { session = null; root.replaceCh
 addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
 
 // ---------- Accueil
+let stale = false; // une nouvelle version est prête
+const onHome = () => !!root.querySelector('.person, .logo');
+const about = () => h('p', { class: 'hint' }, `Foyer ${VERSION}. Version de test : données fictives uniquement.`);
 async function home() {
+  if (stale) return location.reload();
   limit = 0;
   const people = await V.members();
   if (DEMO) return demoHome(people);
@@ -54,13 +59,13 @@ async function home() {
     h('p', { class: 'notice' }, 'Version de test : utilise uniquement des données fictives.'),
     btn('Créer le premier profil parent', () => setup(true), 'primary'),
     btn('Restaurer une sauvegarde', restoreScreen),
-    btn('Essayer la démo, sans phrase secrète', () => switchMode(true))));
+    btn('Essayer la démo, sans phrase secrète', () => switchMode(true)), about()));
   show(page(
     h('h1', null, 'Qui es-tu ?'),
     faces(people, unlockScreen),
     btn('Créer mon profil', () => setup(false)),
     btn('Mode démo, sans phrase secrète', () => switchMode(true)),
-    h('p', { class: 'hint' }, 'Version de test : données fictives uniquement.')));
+    about()));
 }
 const faces = (people, open) => h('div', { class: 'people' }, people.map(p => h('button', { type: 'button', class: 'person', onclick: () => open(p) },
   h('span', { class: 'avatar', 'aria-hidden': 'true' }, [...p.nick][0].toUpperCase()), h('span', null, p.nick),
@@ -76,7 +81,7 @@ async function demoHome(people) {
       if (busy) return; busy = true; toast('Ouverture…');
       session = await V.unlock(p.id, demoPhrase(p.id)); space('famille');
     }),
-    btn('Quitter la démo', () => switchMode(false))));
+    btn('Quitter la démo', () => switchMode(false)), about()));
 }
 function unlockScreen(p) {
   const f = phraseField();
@@ -187,6 +192,14 @@ async function space(type) {
   if (type === 'budget') return budget(ctx, 'budget');
   return type === 'prive' && privView === 'budget' ? budget(ctx, 'prive', ctx.switcher('budget')) : calendar(ctx, type);
 }
+// Sur téléphone, la feuille de partage permet de choisir « Enregistrer dans Fichiers ».
+async function deliver(file) {
+  if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] }))
+    try { return await navigator.share({ files: [file] }); } catch (x) { if (x.name === 'AbortError') return; }
+  const url = URL.createObjectURL(file);
+  h('a', { href: url, download: file.name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
 async function manage() {
   const people = await V.members();
   if (!alive()) return;
@@ -207,9 +220,7 @@ async function manage() {
     !DEMO && h('section', null, h('h2', null, 'Sauvegarde'),
       h('p', null, 'Le contenu reste chiffré avec les secrets de chacun. Les surnoms, les rôles et les dates de création des profils y sont lisibles.'),
       btn('Télécharger la sauvegarde', async () => {
-        const url = URL.createObjectURL(new Blob([await V.backup()], { type: 'application/json' }));
-        h('a', { href: url, download: `foyer-sauvegarde-${new Date().toISOString().slice(0, 10)}.json` }).click();
-        setTimeout(() => URL.revokeObjectURL(url), 10_000);
+        await deliver(new File([await V.backup()], `foyer-sauvegarde-${new Date().toISOString().slice(0, 10)}.json`, { type: 'application/json' }));
       }, 'primary')),
     !DEMO && h('section', { class: 'danger' }, h('h2', null, 'Effacer cet appareil'),
       h('p', null, 'Supprime tous les profils et tous les espaces, y compris les espaces privés des autres. Fais d’abord une sauvegarde.'),
@@ -242,9 +253,14 @@ addEventListener('hashchange', () => location.reload());
 
 // ---------- Démarrage
 addEventListener('unhandledrejection', () => toast('Une erreur est survenue. Recharge la page et réessaie.'));
-if (!globalThis.crypto?.subtle || !globalThis.indexedDB) {
+if (window.top !== window.self) {
+  // Un autre site ne doit pas pouvoir afficher Foyer dans une fenêtre piégée.
+  show(page(h('h1', null, 'Affichage bloqué'), h('p', null, 'Ouvre Foyer directement, pas à l’intérieur d’un autre site.')));
+} else if (!globalThis.crypto?.subtle || !globalThis.indexedDB) {
   show(page(h('h1', null, 'Connexion non sécurisée'), h('p', null, 'Foyer ne fonctionne qu’en HTTPS, ou sur cet ordinateur à l’adresse http://localhost:8420.')));
 } else {
   home().catch(x => show(page(h('h1', null, 'Stockage inaccessible'), h('p', null, x?.message?.startsWith('Ferme') ? x.message : 'Le navigateur bloque le stockage local. Quitte la navigation privée puis recharge la page.'))));
-  navigator.serviceWorker?.register('sw.js').catch(() => {});
+  const sw = navigator.serviceWorker;
+  if (sw?.controller) sw.addEventListener('controllerchange', () => { stale = true; if (onHome()) location.reload(); });
+  sw?.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
 }
