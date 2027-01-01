@@ -1,6 +1,7 @@
 // Écrans du planning.
 import * as P from './planning.js';
 import * as V from './vault.js';
+import { disc, paint, tint } from './look.js';
 import { h, toast, btn, back, form, fail, field, secretInput } from './ui.js';
 
 export const COLORS = ['Bleu', 'Orange', 'Violet', 'Vert', 'Rouge', 'Indigo', 'Ocre', 'Turquoise', 'Rose', 'Gris'];
@@ -9,56 +10,67 @@ const DEFAULTS = [['ecole', 'École', 0], ['garde', 'Garde', 2], ['sport', 'Spor
 const DAYS = ['lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi', 'dimanche'];
 const LETTERS = 'LMMJVSD';
 const REMIND = [['', 'Aucun'], ['10', '10 minutes avant'], ['30', '30 minutes avant'], ['60', '1 heure avant'], ['1440', 'La veille']];
-const st = { view: 'jour', day: null, person: '', priv: true };
+export const st = { view: 'jour', day: null, person: '', priv: true };
 
-const today = () => Math.floor(P.wallNow() / P.DAY);
-const fmt = (n, o) => new Date(n * 864e5).toLocaleDateString('fr-BE', { timeZone: 'UTC', ...o });
-const long = n => fmt(n, { weekday: 'long', day: 'numeric', month: 'long' });
+export const today = () => Math.floor(P.wallNow() / P.DAY);
+const fmt = (n, o) => P.premier(new Date(n * 864e5).toLocaleDateString('fr-BE', { timeZone: 'UTC', ...o }));
+export const long = n => fmt(n, { weekday: 'long', day: 'numeric', month: 'long' });
 const short = d => fmt(P.dn(d), { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
-const cap = s => s[0].toUpperCase() + s.slice(1);
+export const cap = s => s[0].toUpperCase() + s.slice(1);
 export const opt = (v, label, cur) => h('option', { value: v, selected: String(v) === String(cur ?? '') }, label);
 
-async function load(ctx) {
+export async function load(ctx) {
   const [{ items, damaged }, people] = await Promise.all([V.listItems(ctx.session), V.members()]);
   const custom = items.filter(i => i.k === 'cat'), byCid = Object.fromEntries(custom.filter(c => c.cid).map(c => [c.cid, c]));
   const cats = DEFAULTS.map(([cid, name, color]) => ({ name, color, ...byCid[cid], id: byCid[cid]?.id, ref: cid, cid, space: 'famille' }))
     .concat(custom.filter(c => !c.cid).sort((a, b) => a.name.localeCompare(b.name)).map(c => ({ ...c, ref: c.id })));
-  const members = people.filter(p => p.role !== 'attente' || p.id === ctx.session.id).map((p, i) => ({ ...p, color: i % 10 }));
+  const members = people.filter(p => p.role !== 'attente' || p.id === ctx.session.id);
   return { items, damaged, cats, members, hols: items.filter(i => i.k === 'hol').sort((a, b) => a.from.localeCompare(b.from)),
     events: items.filter(i => i.k === 'event'), busy: items.filter(i => i.k === 'busy'),
     cat: ref => cats.find(c => c.ref === ref) || cats.find(c => c.ref === 'autre'),
+    look: id => members.find(m => m.id === id)?.look || { a: 1, c: 5 },
     nick: id => members.find(m => m.id === id)?.nick || 'Ancien membre' };
 }
 // Ce que voit la personne connectée. Son propre « Occupé » est remplacé par l'événement réel.
-function visible(ctx, d, scope) {
+export function visible(ctx, d, scope) {
   const mine = d.events.filter(e => e.space === 'prive');
   if (scope === 'prive') return mine;
   const own = st.priv ? new Set(mine.map(e => e.busyId)) : new Set();
   return [...d.events.filter(e => e.space === 'famille'), ...d.busy.filter(b => !own.has(b.id)).map(b => ({ ...b, title: 'Occupé' })), ...(st.priv ? mine : [])];
 }
-const titleOf = (d, o) => o.slot && (o.slot.person || o.slot.label) ? `${o.title} : ${o.slot.person ? d.nick(o.slot.person) : o.slot.label}` : o.title;
+export const titleOf = (d, o) => o.slot && (o.slot.person || o.slot.label) ? `${o.title} : ${o.slot.person ? d.nick(o.slot.person) : o.slot.label}` : o.title;
 const timeOf = (o, day) => {
   if (o.allDay) return 'Journée';
   const before = day != null && o.s < day * P.DAY, end = o.stop ? P.hhmm(o.e) : '';
   return before ? `jusqu’à ${end}` : end ? `${P.hhmm(o.s)} – ${end}` : P.hhmm(o.s);
 };
-const face = (d, id) => { const m = d.members.find(x => x.id === id); return h('span', { class: `face c${m?.color ?? 9}`, title: m?.nick }, h('span', { 'aria-hidden': 'true' }, [...(m?.nick || '?')][0].toUpperCase()), h('span', { class: 'sr' }, m?.nick || 'Ancien membre')); };
-const conflicts = (d, o, all) => all.flatMap(x => P.clash(o, x).map(p => ({ who: d.nick(p), title: titleOf(d, x), x })));
+const face = (d, id, size = 42) => h('span', { title: d.nick(id) }, disc(d.look(id), size), h('span', { class: 'sr' }, d.nick(id)));
+// Personnes qui donnent sa couleur à l'événement : les participants, ou à défaut le responsable
+export const shown = o => { const p = [...new Set([...(o.people || []), o.slot?.person, o.who].filter(Boolean))]; return p.length ? p : o.lead && o.lead !== '?' ? [o.lead] : []; };
+// « Moi » : se charger d'un événement sans responsable. Pour une série, cette date seulement.
+export const takeable = (ctx, o) => o.lead === '?' && o.k !== 'busy' && V.mayEdit(ctx.session, o.ev);
+export async function take(ctx, o, scope) {
+  const ev = o.ev, lead = ctx.session.id;
+  try { await store(ctx, ev.rep ? { ...ev, ex: { ...ev.ex, [o.key]: { ...ev.ex?.[o.key], lead } } } : { ...ev, lead }); toast(ev.rep ? 'Tu t’en charges, pour cette date.' : 'Tu t’en charges.'); } catch (x) { toast(x.message); }
+  await calendar(ctx, scope);
+}
+export const addButton = fn => h('button', { type: 'button', class: 'add', 'aria-label': 'Ajouter un événement', onclick: fn }, '+');
+export const conflicts = (d, o, all) => all.flatMap(x => P.clash(o, x).map(p => ({ who: d.nick(p), title: titleOf(d, x), x })));
 
 function card(ctx, d, o, all, day, scope) {
-  const hit = conflicts(d, o, all), c = o.k === 'busy' ? null : d.cat(o.cat);
-  return h('button', { type: 'button', class: `ev c${c ? c.color : 9}`, onclick: () => detail(ctx, d, o, scope) },
-    h('span', { class: 'when' }, timeOf(o, day)),
-    h('span', { class: 'what' }, h('strong', null, titleOf(d, o)), o.space === 'prive' && h('small', null, 'Privé'),
-      c && h('small', null, c.name + (o.place ? `, ${o.place}` : '')),
-      o.lead && o.lead !== '?' && h('small', null, `Responsable : ${d.nick(o.lead)}`),
-      o.lead === '?' && h('small', { class: 'alert' }, 'Qui s’en charge ?'),
-      hit.length > 0 && h('small', { class: 'alert' }, `${hit[0].who} : en même temps que ${hit[0].title}`)),
-    h('span', { class: 'faces' }, P.involved(o).map(p => face(d, p))));
+  const hit = conflicts(d, o, all), c = o.k === 'busy' ? null : d.cat(o.cat), who = shown(o);
+  const sub = [o.space === 'prive' && 'Privé', c && c.ref !== 'autre' && c.name !== o.title && c.name, o.place].filter(Boolean).join(', ');
+  return paint(h('div', { class: 'ev pc' }, h('button', { type: 'button', class: 'open', onclick: () => detail(ctx, d, o, scope) },
+    h('span', { class: 'when' }, timeOf(o, day)), h('strong', null, titleOf(d, o)), sub && h('small', null, sub),
+    o.lead && o.lead !== '?' && !(who.length === 1 && who[0] === o.lead) && h('small', null, `Responsable : ${d.nick(o.lead)}`),
+    o.lead === '?' && h('small', { class: 'alert' }, 'Qui s’en charge ?'),
+    hit.length > 0 && h('small', { class: 'alert' }, `${hit[0].who} : en même temps que ${hit[0].title}`)),
+    takeable(ctx, o) && btn('Moi', () => take(ctx, o, scope), 'me'), h('span', { class: 'faces' }, who.map(p => face(d, p)))), who.map(d.look));
 }
-const holOf = (d, n) => d.hols.filter(x => n >= P.dn(x.from) && n <= P.dn(x.to)).map(x => x.name).join(', ');
+export const holOf = (d, n) => [P.publicHoliday(n) && `${P.publicHoliday(n)} (férié)`, ...d.hols.filter(x => n >= P.dn(x.from) && n <= P.dn(x.to)).map(x => x.name)].filter(Boolean).join(', ');
 
 export async function calendar(ctx, scope) {
+  if (scope === 'accueil') return ctx.home();
   const switcher = scope === 'prive' ? ctx.switcher('planning') : null;
   const d = await load(ctx), old = await ctx.oldNotes(scope);
   if (!ctx.alive()) return;
@@ -92,23 +104,30 @@ export async function calendar(ctx, scope) {
       Array.from({ length: 42 }, (_, i) => a + i).map(n => { const l = on(n);
         return h('button', { type: 'button', class: `cell${n === today() ? ' now' : ''}${P.ds(n).slice(0, 7) !== P.ds(first).slice(0, 7) ? ' out' : ''}${holOf(d, n) ? ' free' : ''}`,
           'aria-label': `${long(n)}, ${l.length} événement${l.length > 1 ? 's' : ''}${holOf(d, n) ? ', ' + holOf(d, n) : ''}`, onclick: () => go('jour', n) },
-          h('span', { class: 'num' }, String(+P.ds(n).slice(8))), l.slice(0, 3).map(o => h('span', { class: `pill c${o.k === 'busy' ? 9 : d.cat(o.cat).color}` }, h('span', null, titleOf(d, o)))), l.length > 3 && h('span', { class: 'more' }, `+${l.length - 3}`)); }));
+          h('span', { class: 'num' }, String(+P.ds(n).slice(8))), l.slice(0, 3).map(o => paint(h('span', { class: 'pill' }, h('span', null, titleOf(d, o))), shown(o).slice(0, 1).map(d.look))), l.length > 3 && h('span', { class: 'more' }, `+${l.length - 3}`)); }));
   }
-  const chip = (id, text) => h('button', { type: 'button', class: 'chip', 'aria-pressed': String(st.person === id), onclick: () => { st.person = id; redraw(); } }, text);
   const seg = (v, text) => h('button', { type: 'button', 'aria-pressed': String(st.view === v), onclick: () => go(v, D) }, text);
-  const due = dueNow(ctx, d, visible(ctx, d, scope));
-  ctx.shell(scope, h('div', { class: 'wide' }, switcher,
-    h('div', { class: 'row top' }, h('h1', null, scope === 'famille' ? 'Planning familial' : 'Mon planning privé'), btn('+ Événement', () => edit(ctx, d, scope, null), 'primary')),
-    scope === 'prive' && h('p', { class: 'hint' }, 'Personne d’autre que toi n’y a accès. ', btn('Mes catégories', () => categories(ctx, 'prive', redraw), 'link')),
+  const due = dueNow(ctx, d, src);
+  // Bande de la semaine, avec une pastille par personne occupée
+  let strip = null;
+  if (st.view === 'jour') {
+    const m = P.monday(D), wk = P.expand(src, m, m + 6, d.hols);
+    strip = h('div', { class: 'strip' }, [0, 1, 2, 3, 4, 5, 6].map(i => { const n = m + i, ids = [...new Set(wk.filter(o => P.touches(o, n)).flatMap(shown))].slice(0, 4);
+      return h('button', { type: 'button', class: n === today() ? 'now' : '', 'aria-current': n === D ? 'date' : null, 'aria-label': long(n), onclick: () => go('jour', n) },
+        h('span', null, DAYS[i].slice(0, 3)), h('strong', null, String(+P.ds(n).slice(8))), h('span', { class: 'dots' }, ids.map(id => { const s = h('i'); s.style.background = tint(d.look(id)); return s; }))); }));
+  }
+  const who = m => { const on = st.person === m.id, b = h('button', { type: 'button', class: 'who', 'aria-pressed': String(on), 'aria-label': `Voir seulement ${m.nick}`, onclick: () => { st.person = on ? '' : m.id; redraw(); } }, disc(m.look, 36)); b.style.background = tint(m.look); return b; };
+  ctx.shell(scope, h('h1', null, scope === 'famille' ? 'Planning' : 'Mon espace privé'), h('div', { class: 'wide' }, switcher,
     due.map(o => h('p', { class: 'notice' }, `Rappel : ${titleOf(d, o)}, ${short(o.date)}${o.allDay ? '' : ` à ${P.hhmm(o.s)}`}`)),
     d.damaged > 0 && h('p', { class: 'error', id: 'damaged' }, `${d.damaged} élément${d.damaged > 1 ? 's' : ''} abîmé${d.damaged > 1 ? 's' : ''} ou modifié${d.damaged > 1 ? 's' : ''} : ouverture refusée.`),
-    h('div', { class: 'seg', role: 'group', 'aria-label': 'Vue' }, seg('jour', 'Jour'), seg('semaine', 'Semaine'), seg('mois', 'Mois')),
+    h('div', { class: 'seg', role: 'group', 'aria-label': 'Vue' }, seg('jour', 'Jour'), seg('semaine', 'Semaine'), seg('mois', 'Mois')), strip,
     h('div', { class: 'row move' }, h('button', { type: 'button', 'aria-label': 'Précédent', onclick: () => jump(-1) }, '‹'), h('strong', { id: 'period' }, label),
       h('button', { type: 'button', 'aria-label': 'Suivant', onclick: () => jump(1) }, '›')),
-    h('div', { class: 'chips' }, btn('Aujourd’hui', () => go(st.view, today()), 'chip'),
-      scope === 'famille' && [chip('', 'Tous'), d.members.map(m => chip(m.id, m.nick)),
-        h('button', { type: 'button', class: 'chip', 'aria-pressed': String(st.priv), onclick: () => { st.priv = !st.priv; redraw(); } }, 'Mon privé')]),
-    body, old));
+    h('div', { class: 'chips', role: 'group', 'aria-label': 'Filtres' }, scope === 'famille' && d.members.map(who),
+      scope === 'famille' && h('button', { type: 'button', class: 'chip', 'aria-pressed': String(st.priv), onclick: () => { st.priv = !st.priv; redraw(); } }, 'Mon privé'),
+      (today() < a || today() > b || (st.view === 'jour' && D !== today())) && btn('Aujourd’hui', () => go(st.view, today()), 'chip')),
+    body, scope === 'prive' && h('p', { class: 'hint' }, 'Personne d’autre que toi n’y a accès. ', btn('Mes catégories', () => categories(ctx, 'prive', redraw), 'link')), old),
+    addButton(() => edit(ctx, d, scope, null)));
 }
 
 // ---------- Rappels, seulement quand l'app est ouverte
@@ -144,9 +163,9 @@ function repText(ev) {
   const r = ev.rep; if (!r) return null;
   const t = r.type === 'cycle' ? `Cycle de ${r.slots.length} jours` : r.type === 'week' ? `${r.every === 2 ? 'Une semaine sur deux' : 'Chaque semaine'} : ${r.days.map(x => DAYS[x]).join(', ')}`
     : { day: 'Chaque jour', month: 'Chaque mois', year: 'Chaque année' }[r.type];
-  return t + (r.until ? `, jusqu’au ${short(r.until)}` : '') + (r.pause ? ', sauf pendant les congés' : '');
+  return t + (r.until ? `, jusqu’au ${short(r.until)}` : '') + (r.pause ? ', sauf congés et jours fériés' : '');
 }
-function detail(ctx, d, o, scope) {
+export function detail(ctx, d, o, scope) {
   const ev = o.ev, busy = o.k === 'busy', can = !busy && V.mayEdit(ctx.session, ev), home = () => calendar(ctx, scope);
   const act = (label, fn, cls) => btn(label, async () => { try { await fn(); } catch (x) { toast(x.message); } }, cls);
   const line = (k, v) => v && h('div', null, h('dt', null, k), h('dd', null, v));
@@ -184,7 +203,7 @@ function detail(ctx, d, o, scope) {
 
 // ---------- Formulaire
 const PRESETS = { '7-7': 'AAAAAAABBBBBBB', '2-2-3': 'AABBAAABBAABBB', '3-2': 'AAA--', '4-2': 'AAAA--', '2-2-4': 'AABB----' };
-function edit(ctx, d, scope, o, single = false) {
+export function edit(ctx, d, scope, o, single = false) {
   const me = ctx.session.id, old = o?.ev, base = single ? o : old || {}, rep = base.rep;
   const date0 = single ? o.date : old?.date || P.ds(st.day ?? today());
   const inp = (id, type, value, props) => h('input', { id, type, value: value ?? '', autocomplete: 'off', ...props });
@@ -233,7 +252,7 @@ function edit(ctx, d, scope, o, single = false) {
       field('cy-preset', 'Partir d’un modèle', $preset), h('div', { class: 'duo' }, field('cy-a', 'Premier libellé', $a), field('cy-b', 'Second libellé', $b)),
       btn('Remplir le cycle', () => { const p = PRESETS[$preset.value], A = $a.value.trim() || 'A', B = $b.value.trim() || 'B'; slots = [...p].map(x => x === 'A' ? A : x === 'B' ? B : ''); $len.value = slots.length; drawRows(); }),
       field('cy-len', 'Longueur du cycle, en jours (2 à 56)', $len), $rows),
-    tail: h('div', null, field('ev-until', 'Jusqu’au (facultatif)', $until), check($pause, 'Suspendre pendant les congés')) };
+    tail: h('div', null, field('ev-until', 'Jusqu’au (facultatif)', $until), check($pause, 'Suspendre pendant les congés et jours fériés')) };
   const sync = () => {
     const r = single ? '' : $rep.value, priv = $space.value === 'prive';
     only(F.times, !$all.checked); only(F.end, $all.checked); only(F.fam, !priv); only(F.share, priv && canFam && !single);
@@ -330,7 +349,7 @@ export async function categories(ctx, space, done) {
 export async function holidays(ctx, done) {
   const d = await load(ctx); if (!ctx.alive()) return;
   const again = () => holidays(ctx, done), name = h('input', { id: 'hol-name', maxlength: 40, autocomplete: 'off' }), from = h('input', { id: 'hol-from', type: 'date' }), to = h('input', { id: 'hol-to', type: 'date' });
-  ctx.shell('gestion', back(done), h('h1', null, 'Congés'), h('p', { class: 'hint' }, 'Visibles par toute la famille. Chaque répétition peut être suspendue pendant ces périodes.'),
+  ctx.shell('gestion', back(done), h('h1', null, 'Congés'), h('p', { class: 'hint' }, 'Visibles par toute la famille. Chaque répétition peut être suspendue pendant ces périodes. Les jours fériés belges sont déjà pris en compte.'),
     h('section', null, d.hols.length ? h('ul', { class: 'list' }, d.hols.map(x => h('li', null, h('span', null, x.name, h('br'), h('small', null, `${short(x.from)} – ${short(x.to)}`)),
       btn('Supprimer', async () => { if (confirm(`Supprimer « ${x.name} » ?`)) { await V.saveItems(ctx.session, { dels: [x.id] }); await again(); } })))) : h('p', { class: 'hint' }, 'Aucune période pour l’instant.')),
     h('section', null, h('h2', null, 'Ajouter une période'), form([field('hol-name', 'Nom', name), h('div', { class: 'duo' }, field('hol-from', 'Premier jour', from), field('hol-to', 'Dernier jour', to))], 'Ajouter', async () => {

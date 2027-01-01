@@ -1,6 +1,8 @@
 // Briques d'écran. Tout texte passe par des nœuds texte : jamais d'innerHTML.
 const root = document.getElementById('app'), toastEl = document.getElementById('toast');
 
+// Espaces insécables du français, pour qu'un « ? » ou un « » » ne se retrouve jamais seul à la ligne
+const fine = t => t.replace(/« /g, '«\u00a0').replace(/ (?=[»?!:;%€])/g, '\u00a0');
 export function h(tag, props, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(props || {})) {
@@ -9,7 +11,7 @@ export function h(tag, props, ...kids) {
     else if (k === 'value') el.value = v;
     else el.setAttribute(k, v === true ? '' : v);
   }
-  el.append(...kids.flat(Infinity).filter(k => k != null && k !== false));
+  el.append(...kids.flat(Infinity).filter(k => k != null && k !== false).map(k => typeof k === 'string' ? fine(k) : k));
   return el;
 }
 export const show = (...kids) => { root.replaceChildren(...kids.filter(Boolean)); scrollTo(0, 0); root.querySelector('[autofocus]')?.focus(); };

@@ -22,6 +22,21 @@ export function slotAt(ev, n) {
 // Bornes de la répétition, sans regarder le motif.
 export const inRange = (ev, n) => n >= dn(ev.date) && !(ev.rep?.until && n > dn(ev.rep.until));
 
+// Les 10 jours fériés légaux belges. Ceux liés à Pâques sont calculés (algorithme de Meeus).
+const FIXED = { '01-01': 'Jour de l’An', '05-01': 'Fête du Travail', '07-21': 'Fête nationale', '08-15': 'Assomption', '11-01': 'Toussaint', '11-11': 'Armistice', '12-25': 'Noël' };
+const easters = {};
+export function easter(y) {
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4, g = Math.floor((8 * b + 13) / 25), i = (19 * a + b - d - g + 15) % 30;
+  const k = (32 + 2 * e + 2 * Math.floor(c / 4) - i - c % 4) % 7, m = Math.floor((a + 11 * i + 22 * k) / 451), x = i + k - 7 * m + 114;
+  return easters[y] ??= Date.UTC(y, Math.floor(x / 31) - 1, x % 31 + 1) / 864e5;
+}
+export function publicHoliday(n) {
+  const d = ds(n), e = n - easter(+d.slice(0, 4));
+  return FIXED[d.slice(5)] || { 1: 'Lundi de Pâques', 39: 'Ascension', 50: 'Lundi de Pentecôte' }[e] || null;
+}
+// « 1 janvier » s'écrit « 1er janvier »
+export const premier = s => s.replace(/(^|[^\d])1(?= [a-zéû]|$)/, (_, x) => `${x}1er`);
+
 // La répétition tombe-t-elle ce jour-là ?
 export function hits(ev, n) {
   const s = dn(ev.date), r = ev.rep;
@@ -38,7 +53,7 @@ export function hits(ev, n) {
   }
   return false;
 }
-const paused = (ev, n, hols) => !!ev.rep?.pause && hols.some(h => n >= dn(h.from) && n <= dn(h.to));
+const paused = (ev, n, hols) => !!ev.rep?.pause && (!!publicHoliday(n) || hols.some(h => n >= dn(h.from) && n <= dn(h.to)));
 
 // Toutes les occurrences d'un événement qui touchent les jours a..b (inclus).
 export function occurrences(ev, a, b, hols = []) {

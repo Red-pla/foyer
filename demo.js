@@ -6,7 +6,7 @@ import * as P from './planning.js';
 import * as B from './budget.js';
 import { newPhrase, newCode } from './crypto.js';
 
-const KEY = 'foyer-demo-phrases-2';
+const KEY = 'foyer-demo-phrases-3';
 const saved = () => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } };
 export const demoPhrase = id => saved()[id];
 export const complete = people => people.length === 4 && people.every(p => p.role !== 'attente' && demoPhrase(p.id));
@@ -36,7 +36,7 @@ export async function buildDemo() {
     ev(Alex, 'École', 'ecole', day(0), '08:30', '15:30', { people: [Lou, Max], rep: week([0, 1, 2, 3, 4]) }),
     ev(Alex, 'Foot', 'sport', day(2), '17:30', '19:00', { people: [Max], lead: '?', rep: week([2]), place: 'Terrain fictif' }),
     ev(Sam, 'Piano', 'musique', day(1), '17:00', '17:45', { people: [Lou], lead: Sam, rep: week([1]) }),
-    ev(Sam, 'Horaire de Sam', 'travail', day(0), '07:00', '15:00', { rep: { type: 'cycle', every: 1, until: null, pause: false, slots: [{ person: Sam }, { person: Sam }, { person: Sam }, null, null] } }),
+    ev(Sam, 'Travail', 'travail', day(0), '07:00', '15:00', { rep: { type: 'cycle', every: 1, until: null, pause: false, slots: [{ person: Sam }, { person: Sam }, { person: Sam }, null, null] } }),
     ev(Alex, 'Dentiste', 'sante', day(4), '16:30', '17:00', { people: [Lou], lead: Alex, remind: 1440 }),
     ev(Alex, 'Réunion', 'travail', day(4), '16:00', '17:30', { people: [Alex] }),
     ev(Lou, 'Fête chez une amie', 'autre', day(5), '14:00', '18:00', { people: [Lou], lead: '?' }),

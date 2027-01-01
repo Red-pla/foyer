@@ -27,9 +27,9 @@ const grantFor = async (spaceId, member, key) => ({
 
 // Premier profil : fonde la famille. Les suivants n'ont que leur espace privé
 // jusqu'à ce qu'un parent leur ouvre les espaces partagés.
-export async function createProfile(nick, phrase, code, founder) {
+export async function createProfile(nick, phrase, code, founder, look) {
   const id = C.newId(), mk = C.random(32), pair = await C.newPair();
-  const profile = { id, nick, createdAt: now(), pub: pair.pub,
+  const profile = { id, nick, look, createdAt: now(), pub: pair.pub,
     priv: await C.seal(await C.aesKey(mk), pair.priv, `cle-privee|${id}`),
     ...await wrapMaster(mk, id, phrase, code) };
   mk.fill(0); pair.priv.fill(0);
@@ -50,7 +50,7 @@ export async function unlock(id, phrase) {
   const mk = await masterByPhrase(p, phrase);
   const rawPriv = await C.open(await C.aesKey(mk), p.priv, `cle-privee|${id}`);
   mk.fill(0);
-  const session = { id, nick: p.nick, pub: p.pub, priv: await C.importPriv(rawPriv), spaces: {} };
+  const session = { id, nick: p.nick, look: (await members()).find(m => m.id === id).look, pub: p.pub, priv: await C.importPriv(rawPriv), spaces: {} };
   rawPriv.fill(0);
   await loadSpaces(session);
   return session;
@@ -77,12 +77,18 @@ export async function recover(id, oldCode, phrase, code) {
 }
 
 // ---------- Membres
+// Avatar et couleur ne sont pas chiffrés : l'écran d'accueil les montre avant toute phrase secrète.
+const slot = (v, i) => Number.isInteger(v) && v >= 0 && v < 8 ? v : i % 8;
+export async function setLook(session, look) {
+  await S.write({ put: { profiles: [{ ...await getProfile(session.id), look }] } });
+  session.look = look;
+}
 export async function members() {
   const { profiles, spaces, grants } = await S.readAll();
   const typeOf = Object.fromEntries(spaces.map(s => [s.id, s.type]));
-  return profiles.sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map(p => {
+  return profiles.sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((p, i) => {
     const t = grants.filter(g => g.memberId === p.id).map(g => typeOf[g.spaceId]);
-    return { id: p.id, nick: p.nick, role: t.includes('budget') ? 'parent' : t.includes('famille') ? 'enfant' : 'attente' };
+    return { id: p.id, nick: p.nick, look: { a: slot(p.look?.a, i), c: slot(p.look?.c, i) }, role: t.includes('budget') ? 'parent' : t.includes('famille') ? 'enfant' : 'attente' };
   });
 }
 export async function approve(session, memberId, role) {

@@ -1,7 +1,7 @@
 // Écrans du budget, commun ou privé.
 import * as B from './budget.js';
 import * as V from './vault.js';
-import { ds, wallNow, DAY } from './planning.js';
+import { ds, wallNow, DAY, premier } from './planning.js';
 import { COLORS, opt } from './calendar.js';
 import { h, toast, btn, back, form, fail, field } from './ui.js';
 
@@ -12,7 +12,7 @@ const GIFT = { ref: 'versement', name: 'Versement', color: 7 };
 const EVERY = [[1, 'Chaque mois'], [2, 'Tous les 2 mois'], [3, 'Chaque trimestre'], [6, 'Tous les 6 mois'], [12, 'Chaque année']];
 const st = { month: null };
 const today = () => ds(Math.floor(wallNow() / DAY));
-const fmt = (d, o) => new Date(d + 'T00:00:00Z').toLocaleDateString('fr-BE', { timeZone: 'UTC', ...o });
+const fmt = (d, o) => premier(new Date(d + 'T00:00:00Z').toLocaleDateString('fr-BE', { timeZone: 'UTC', ...o }));
 const short = d => fmt(d, { day: 'numeric', month: 'short' });
 const name = (i, year = true) => { const t = fmt(B.ms(i) + '-01', { month: 'long', ...(year && { year: 'numeric' }) }); return t[0].toUpperCase() + t.slice(1); };
 const { euro } = B;
@@ -31,6 +31,13 @@ async function load(ctx, scope) {
 }
 const put = (ctx, scope, { id, space, ...data }, more = {}) => V.saveItems(ctx.session, { ...more, puts: [{ id, space: scope, data }, ...(more.puts || [])] });
 
+// Résumé du mois pour la page d'accueil
+export async function monthSummary(ctx) {
+  const d = await load(ctx, 'budget'), now = B.mi(today()), m = B.month(d, now, now), by = {};
+  for (const o of m.ops) if (o.kind === 'out') by[o.cat] = (by[o.cat] || 0) + o.cents;
+  return { name: name(now, false).toLowerCase(), total: m.spent, left: m.left, income: m.income, todo: m.todo.length + m.overdue.length,
+    cats: Object.entries(by).map(([c, cents]) => ({ name: d.cat(c).name, color: d.cat(c).color, cents })).sort((a, b) => b.cents - a.cents) };
+}
 export async function budget(ctx, scope, switcher = null) {
   const d = await load(ctx, scope), old = scope === 'budget' ? await ctx.oldNotes(scope) : null;
   if (!ctx.alive()) return;

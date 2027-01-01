@@ -3,11 +3,13 @@ import * as V from './vault.js';
 import { h, show, toast, btn, back, page, form, fail, secretInput } from './ui.js';
 import { calendar, categories, holidays, tick } from './calendar.js';
 import { budget } from './money.js';
+import { home as accueil } from './home.js';
+import { disc, paint, lookPicker } from './look.js';
 import { DEMO } from './store.js';
 import { buildDemo, complete, demoPhrase, switchMode } from './demo.js';
 import { newPhrase, newCode, cleanPhrase, cleanCode } from './crypto.js';
 
-export const VERSION = '0.4.1'; // la même que dans sw.js
+export const VERSION = '0.5.0'; // la même que dans sw.js
 const IDLE = 120_000, IDLE_SETUP = 600_000, WARN = 20_000;
 const root = document.getElementById('app'), cover = document.getElementById('cover');
 let session = null, limit = 0, last = Date.now();
@@ -67,9 +69,8 @@ async function home() {
     btn('Mode démo, sans phrase secrète', () => switchMode(true)),
     about()));
 }
-const faces = (people, open) => h('div', { class: 'people' }, people.map(p => h('button', { type: 'button', class: 'person', onclick: () => open(p) },
-  h('span', { class: 'avatar', 'aria-hidden': 'true' }, [...p.nick][0].toUpperCase()), h('span', null, p.nick),
-  p.role === 'attente' ? h('small', null, 'En attente d’un parent') : DEMO && h('small', null, ROLES[p.role]))));
+const faces = (people, open) => h('div', { class: 'people' }, people.map(p => paint(h('button', { type: 'button', class: 'person', onclick: e => { e.currentTarget.classList.add('busy'); open(p); } },
+  disc(p.look, 76), h('strong', null, p.nick), p.role === 'attente' ? h('small', null, 'En attente d’un parent') : DEMO && h('small', null, ROLES[p.role])), [p.look])));
 async function demoHome(people) {
   if (!complete(people)) {
     show(page(h('h1', null, 'Préparation de la démo…'), h('p', null, 'Quelques secondes, la première fois seulement.')));
@@ -78,8 +79,8 @@ async function demoHome(people) {
   let busy = false;
   show(page(h('h1', null, 'Mode démo'), h('p', { class: 'notice' }, 'Famille fictive, sans phrase secrète ni verrouillage automatique. N’y mets jamais de vraies données.'),
     faces(people, async p => {
-      if (busy) return; busy = true; toast('Ouverture…');
-      session = await V.unlock(p.id, demoPhrase(p.id)); space('famille');
+      if (busy) return; busy = true;
+      session = await V.unlock(p.id, demoPhrase(p.id)); accueil(ctx);
     }),
     btn('Quitter la démo', () => switchMode(false)), about()));
 }
@@ -89,23 +90,24 @@ function unlockScreen(p) {
     form([f.el, h('p', { class: 'hint' }, 'Appareil partagé : n’enregistre pas cette phrase dans le navigateur.')], 'Ouvrir', async () => {
       if (cleanPhrase(f.input.value).split(' ').length !== 5) fail('La phrase secrète compte 5 mots.');
       try { session = await V.unlock(p.id, f.input.value); } catch { fail('Phrase secrète incorrecte, ou profil abîmé.'); }
-      f.input.value = ''; limit = IDLE; last = Date.now(); space('famille');
+      f.input.value = ''; limit = IDLE; last = Date.now(); accueil(ctx);
     }),
     btn('J’ai oublié ma phrase secrète', () => recoverScreen(p), 'link')));
 }
 
 // ---------- Création de profil et renouvellement des secrets
-function setup(founder) {
+async function setup(founder) {
+  const n = (await V.members()).length % 8, look = lookPicker({ a: n, c: n });
   limit = IDLE_SETUP; last = Date.now();
   const nick = h('input', { id: 'nick', maxlength: 24, autocomplete: 'off', autofocus: true });
   show(page(back(home), h('h1', null, founder ? 'Premier profil parent' : 'Créer mon profil'),
     h('p', null, founder ? 'Tu pourras ensuite ouvrir les espaces partagés aux autres.'
       : 'Ton espace privé sera prêt tout de suite. Un parent t’ouvrira ensuite l’espace famille.'),
     form([h('div', { class: 'field' }, h('label', { for: 'nick' }, 'Prénom ou surnom'), nick,
-      h('p', { class: 'hint' }, 'Visible sur l’écran d’accueil. Un surnom suffit.'))], 'Continuer', async () => {
+      h('p', { class: 'hint' }, 'Visible sur l’écran d’accueil, comme l’avatar et la couleur. Un surnom suffit.')), look.el], 'Continuer', async () => {
       const name = nick.value.trim() || fail('Indique un prénom ou un surnom.');
       if ((await V.members()).some(m => m.nick.toLowerCase() === name.toLowerCase())) fail('Ce nom est déjà pris.');
-      secrets(name, (phrase, code) => V.createProfile(name, phrase, code, founder));
+      secrets(name, (phrase, code) => V.createProfile(name, phrase, code, founder, look.value()));
     })));
 }
 function secrets(nick, save) {
@@ -164,20 +166,31 @@ function restoreScreen() {
 }
 
 // ---------- Session ouverte
+const icon = d => { const el = new DOMParser().parseFromString(`<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`, 'image/svg+xml').documentElement; return document.importNode(el, true); };
 function shell(active, ...kids) {
-  const parent = !!session.spaces.budget;
+  const main = h('main', null, ...kids), first = main.firstElementChild, isBack = first?.textContent.startsWith('←');
   const tab = (id, label, fn) => h('button', { type: 'button', class: `tab ${id}`, 'aria-current': active === id ? 'page' : null, onclick: fn }, label);
-  show(DEMO && h('p', { class: 'demo' }, 'Démo : données fictives, sans protection'), h('header', null, h('strong', null, session.nick), btn('Changer de personne', lock, 'lock')),
-    h('nav', { 'aria-label': 'Espaces' }, tab('famille', 'Famille', () => space('famille')), tab('budget', 'Budget', () => space('budget')),
-      tab('prive', 'Privé', () => space('prive')), parent && tab('gestion', 'Gestion', manage), tab('controle', 'Contrôle', check)),
-    h('main', null, ...kids));
+  const me = h('button', { type: 'button', id: 'me', 'aria-label': `${session.nick} : profil et réglages`, onclick: profile }, disc(session.look, 40));
+  show(DEMO && h('p', { class: 'demo' }, 'Démo : données fictives, sans protection'),
+    h('header', null, isBack ? first : main.querySelector('h1'), h('span', { class: 'actions' }, me, h('button', { type: 'button', class: 'lock', 'aria-label': 'Changer de personne', title: 'Changer de personne', onclick: lock }, icon('M7 11V8a5 5 0 0 1 10 0v3M6 11h12v9H6z')))),
+    main, h('nav', { 'aria-label': 'Navigation' }, tab('accueil', 'Accueil', () => accueil(ctx)), tab('famille', 'Planning', () => space('famille')),
+      session.spaces.budget && tab('budget', 'Budget', () => space('budget')), tab('prive', 'Privé', () => space('prive'))));
+}
+function profile() {
+  shell('profil', h('h1', null, session.nick), h('div', { class: 'stack' }, h('div', { class: 'portrait' }, disc(session.look, 110)),
+    btn('Avatar et couleur', changeLook), session.spaces.budget && btn('Gestion', manage), btn('Contrôle de sécurité', check), btn('Verrouiller l’app', lock, 'primary')), about());
+}
+function changeLook() {
+  const look = lookPicker(session.look);
+  shell('profil', back(profile), h('h1', null, 'Avatar et couleur'), h('p', { class: 'hint' }, 'Visibles sur l’écran d’accueil, sans phrase secrète.'),
+    form(look.el, 'Enregistrer', async () => { await V.setLook(session, look.value()); toast('Enregistré.'); profile(); }));
 }
 const alive = () => session !== null;
 // Dans l'espace privé : planning ou budget
 let privView = 'planning';
 const switcher = cur => h('div', { class: 'seg switch', role: 'group', 'aria-label': 'Mon espace privé' }, [['planning', 'Mon planning'], ['budget', 'Mon budget']].map(([v, t]) =>
   h('button', { type: 'button', 'aria-pressed': String(v === cur), onclick: () => { privView = v; space('prive'); } }, t)));
-const ctx = { get session() { return session; }, shell, alive, oldNotes, switcher };
+const ctx = { get session() { return session; }, shell, alive, oldNotes, switcher, space, home: () => accueil(ctx) };
 // Notes de test de la version 0.2.0 : encore consultables, pour les supprimer.
 async function oldNotes(type) {
   const notes = await V.listNotes(session, type);
@@ -208,17 +221,17 @@ async function manage() {
     await V.approve(session, m.id, role); toast(`Accès ouvert pour ${m.nick}.`); await manage();
   };
   const word = h('input', { id: 'wipe', autocomplete: 'off', autocapitalize: 'characters' });
-  shell('gestion', h('h1', null, 'Gestion'),
+  shell('gestion', back(profile), h('h1', null, 'Gestion'),
     h('section', null, h('h2', null, 'Membres'),
-      h('ul', { class: 'list' }, people.map(m => h('li', null, h('span', null, m.nick),
+      h('ul', { class: 'list' }, people.map(m => h('li', null, h('span', { class: 'mini' }, disc(m.look, 36), m.nick),
         m.role === 'attente' ? h('span', { class: 'actions' }, btn('Enfant', accept(m, 'enfant')), btn('Parent', accept(m, 'parent'))) : h('small', null, ROLES[m.role])))),
-      h('p', { class: 'hint' }, 'Pour ajouter quelqu’un : « Changer de personne », puis « Créer mon profil ». Sa phrase ne passe jamais par ta session.')),
+      h('p', { class: 'hint' }, 'Pour ajouter quelqu’un : le cadenas en haut à droite, puis « Créer mon profil ». Sa phrase ne passe jamais par ta session.')),
     h('section', null, h('h2', null, 'Planning'),
       h('div', { class: 'actions' }, btn('Congés', () => holidays(ctx, manage)), btn('Catégories de la famille', () => categories(ctx, 'famille', manage)))),
     DEMO && h('section', null, h('h2', null, 'Démo'), h('p', null, 'Remet la famille fictive dans son état de départ. Tes vrais profils ne sont pas touchés.'),
       btn('Réinitialiser la démo', async () => { if (confirm('Effacer tes essais dans la démo ?')) { await V.wipe(); lock(); } })),
     !DEMO && h('section', null, h('h2', null, 'Sauvegarde'),
-      h('p', null, 'Le contenu reste chiffré avec les secrets de chacun. Les surnoms, les rôles et les dates de création des profils y sont lisibles.'),
+      h('p', null, 'Le contenu reste chiffré avec les secrets de chacun. Les surnoms, les avatars, les rôles et les dates de création des profils y sont lisibles.'),
       btn('Télécharger la sauvegarde', async () => {
         await deliver(new File([await V.backup()], `foyer-sauvegarde-${new Date().toISOString().slice(0, 10)}.json`, { type: 'application/json' }));
       }, 'primary')),
@@ -233,7 +246,7 @@ async function check() {
   const rows = await V.audit(session), raw = await V.rawStorage();
   if (!alive()) return;
   const q = h('input', { id: 'q', autocomplete: 'off' }), res = h('p', { id: 'found', role: 'status' });
-  shell('controle', h('h1', null, 'Contrôle'),
+  shell('controle', back(profile), h('h1', null, 'Contrôle'),
     h('section', null, h('h2', null, 'Ce que tes clés ouvrent'),
       h('p', { class: 'hint' }, 'L’app vient d’essayer d’ouvrir chaque espace de cet appareil avec tes clés.'),
       h('ul', { class: 'list' }, rows.map(r => h('li', null, h('span', null, r.owner ? `Privé de ${r.owner}` : NAMES[r.type]),
