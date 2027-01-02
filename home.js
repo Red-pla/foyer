@@ -1,7 +1,10 @@
 // Page d'accueil : la journée, et le budget du mois pour les parents.
 import * as P from './planning.js';
 import * as B from './budget.js';
-import { load, visible, titleOf, shown, takeable, take, detail, edit, holOf, addButton, st, today, cap, long, conflicts } from './calendar.js';
+import { visible, titleOf, shown, takeable, take, detail, edit, holOf, addButton, dueNow, st, today, cap, long, conflicts } from './calendar.js';
+import { loadLists, openItems, checkItem, openList, openMenus, guard } from './lists.js';
+import { food } from './meals.js';
+import { nextMeal, dishName } from './food.js';
 import { monthSummary } from './money.js';
 import { h, btn } from './ui.js';
 import { disc, paint } from './look.js';
@@ -10,7 +13,7 @@ let amounts = false; // montants masqués à chaque ouverture
 const clock = s => P.hhmm(s);
 
 export async function home(ctx) {
-  const d = await load(ctx), open = !!ctx.session.spaces.famille, t = today(), now = P.wallNow();
+  const d = await loadLists(ctx), open = !!ctx.session.spaces.famille, t = today(), now = P.wallNow();
   const b = ctx.session.spaces.budget ? await monthSummary(ctx) : null;
   if (!ctx.alive()) return;
   st.day = t; st.person = '';
@@ -26,7 +29,7 @@ export async function home(ctx) {
 
   const row = o => {
     const who = shown(o), hit = conflicts(d, o, all), people = who.map(d.nick).join(' et ');
-    const sub = [o.space === 'prive' ? '' : people || 'Toute la famille', o.stop && !o.allDay && `jusqu’à ${clock(o.e)}`, o.lead && o.lead !== '?' && !who.includes(o.lead) && `avec ${d.nick(o.lead)}`].filter(Boolean).join(', ');
+    const sub = [o.space === 'prive' ? '' : o.k === 'bday' ? '' : people || 'Toute la famille', o.stop && !o.allDay && `jusqu’à ${clock(o.e)}`, o.lead && o.lead !== '?' && !who.includes(o.lead) && `avec ${d.nick(o.lead)}`].filter(Boolean).join(', ');
     return h('li', { class: !o.allDay && o.e <= now ? 'past' : '' }, paint(h('span', { class: 'hour' }, h('span', null, o.allDay ? 'Jour' : o.s < t * P.DAY ? '…' : clock(o.s))), who.map(d.look)),
       h('button', { type: 'button', class: 'open', onclick: () => detail(ctx, d, o, 'accueil') }, h('strong', null, titleOf(d, o)), h('small', null, [o.space === 'prive' && 'Privé', sub].filter(Boolean).join(', ')),
         o.lead === '?' && h('small', { class: 'alert' }, 'Qui s’en charge ?'), hit.length > 0 && h('small', { class: 'alert' }, `${hit[0].who} : en même temps que ${hit[0].title}`)),
@@ -43,12 +46,24 @@ export async function home(ctx) {
     amounts && h('p', { id: 'left' }, 'Reste ', h('strong', null, B.euro(b.left)), ` sur ${B.euro(b.income)} de revenus`),
     b.todo > 0 && btn(`${b.todo} échéance${b.todo > 1 ? 's' : ''} à confirmer`, () => ctx.space('budget')));
 
-  ctx.shell('accueil', h('h1', null, `Bonjour ${ctx.session.nick}`), h('div', { class: 'wide' }, h('p', { class: 'date' }, cap(long(t))), tiles,
+  // Prochain repas, listes et tâches du jour
+  const f = food(d.items), meal = open && nextMeal(f, now), props = ctx.session.rights.menus ? f.meals.filter(m => m.status === 'prop' && m.date >= P.ds(t)).length : 0;
+  const count = ref => { const l = d.lists.find(x => x.ref === ref); return l ? openItems(d, l) : []; }, shop = count('courses').length, tasks = count('taches'), plural = (n, w) => `${n} ${w}${n > 1 ? 's' : ''}`;
+  const cards = open && h('div', { class: 'duo pair' }, h('button', { type: 'button', class: 'yellow', onclick: () => openMenus(ctx) }, h('span', null, meal ? meal.when : 'Menus'), h('strong', null, meal ? dishName(meal.meal, f.dishes) : 'Rien de prévu'), props > 0 && h('small', null, plural(props, 'plat proposé').replace('plat proposés', 'plats proposés'))),
+    h('button', { type: 'button', class: 'pink', onclick: () => openList(ctx, shop || !tasks.length ? 'courses' : 'taches') }, h('span', null, 'Listes'), h('strong', null, shop ? plural(shop, 'article') : 'Aucun article'), h('small', null, tasks.length ? plural(tasks.length, 'tâche') : 'Aucune tâche')));
+  const due = tasks.filter(i => i.due && i.due <= P.ds(t)).sort((a, b) => a.due.localeCompare(b.due));
+  const chores = due.length > 0 && h('section', { class: 'soft' }, h('h2', null, 'À faire aujourd’hui'), h('ul', { class: 'checks-list' }, due.slice(0, 6).map(i => h('li', null,
+    h('input', { type: 'checkbox', id: `do-${i.id}`, disabled: !(ctx.session.rights.check || i.by === ctx.session.id), onchange: guard(async () => { try { await checkItem(ctx, i); } finally { await redraw(); } }) }),
+    h('label', { for: `do-${i.id}` }, i.text, i.due < P.ds(t) && h('small', { class: 'alert' }, 'en retard')), i.lead && h('span', { title: d.nick(i.lead) }, disc(d.look(i.lead), 32), h('span', { class: 'sr' }, d.nick(i.lead)))))),
+    due.length > 6 && btn(`Voir les ${due.length} tâches`, () => openList(ctx, 'taches'), 'link'));
+  const remind = dueNow(ctx, d, src);
+
+  ctx.shell('accueil', h('h1', null, `Bonjour ${ctx.session.nick}`), h('div', { class: 'wide' }, h('p', { class: 'date' }, cap(long(t))), remind.map(o => h('p', { class: 'notice' }, `Rappel : ${titleOf(d, o)}, ${P.dn(o.date) === t ? 'aujourd’hui' : P.dn(o.date) === t + 1 ? 'demain' : long(P.dn(o.date))}${o.allDay ? '' : ` à ${clock(o.s)}`}`)), tiles,
     !open && h('p', { class: 'notice' }, 'Un parent doit encore t’ouvrir l’espace famille, dans Gestion. Ton espace privé fonctionne déjà.'),
     h('div', { class: 'cols' }, h('section', { class: 'soft' }, h('h2', null, 'La journée'), hol && h('p', { class: 'hol' }, hol),
       list.length ? h('ul', { class: 'today' }, list.map(row)) : h('p', { class: 'hint' }, 'Rien de prévu aujourd’hui.'),
       more > 0 && btn(`Voir les ${day.length} événements`, () => { st.view = 'jour'; ctx.space(open ? 'famille' : 'prive'); }, 'link'),
       next.length > 0 && h('p', { class: 'hint', id: 'tomorrow' }, `Demain : ${next.slice(0, 3).map(o => `${titleOf(d, o)}${o.allDay ? '' : ` ${clock(o.s)}`}`).join(', ')}${next.length > 3 ? '…' : ''}`),
-      todo > 0 && h('p', { class: 'hint' }, `Dans les 7 jours : ${todo} sans responsable.`)), budget)),
+      todo > 0 && h('p', { class: 'hint' }, `Dans les 7 jours : ${todo} sans responsable.`)), h('div', null, cards, chores, budget))),
     addButton(() => edit(ctx, d, 'accueil', null)));
 }

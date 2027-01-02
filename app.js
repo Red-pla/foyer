@@ -5,11 +5,13 @@ import { calendar, categories, holidays, tick } from './calendar.js';
 import { budget } from './money.js';
 import { home as accueil } from './home.js';
 import { disc, paint, lookPicker } from './look.js';
+import { lists } from './lists.js';
+import { birthdays, phones, favorites, rights, myRights } from './info.js';
 import { DEMO } from './store.js';
 import { buildDemo, complete, demoPhrase, switchMode } from './demo.js';
 import { newPhrase, newCode, cleanPhrase, cleanCode } from './crypto.js';
 
-export const VERSION = '0.5.0'; // la même que dans sw.js
+export const VERSION = '0.6.0'; // la même que dans sw.js
 const IDLE = 120_000, IDLE_SETUP = 600_000, WARN = 20_000;
 const root = document.getElementById('app'), cover = document.getElementById('cover');
 let session = null, limit = 0, last = Date.now();
@@ -173,13 +175,15 @@ function shell(active, ...kids) {
   const me = h('button', { type: 'button', id: 'me', 'aria-label': `${session.nick} : profil et réglages`, onclick: profile }, disc(session.look, 40));
   show(DEMO && h('p', { class: 'demo' }, 'Démo : données fictives, sans protection'),
     h('header', null, isBack ? first : main.querySelector('h1'), h('span', { class: 'actions' }, me, h('button', { type: 'button', class: 'lock', 'aria-label': 'Changer de personne', title: 'Changer de personne', onclick: lock }, icon('M7 11V8a5 5 0 0 1 10 0v3M6 11h12v9H6z')))),
-    main, h('nav', { 'aria-label': 'Navigation' }, tab('accueil', 'Accueil', () => accueil(ctx)), tab('famille', 'Planning', () => space('famille')),
+    main, h('nav', { 'aria-label': 'Navigation' }, tab('accueil', 'Accueil', () => accueil(ctx)), tab('famille', 'Planning', () => space('famille')), tab('listes', 'Listes', () => lists(ctx)),
       session.spaces.budget && tab('budget', 'Budget', () => space('budget')), tab('prive', 'Privé', () => space('prive'))));
 }
 function profile() {
   shell('profil', h('h1', null, session.nick), h('div', { class: 'stack' }, h('div', { class: 'portrait' }, disc(session.look, 110)),
-    btn('Avatar et couleur', changeLook), session.spaces.budget && btn('Gestion', manage), btn('Contrôle de sécurité', check), btn('Verrouiller l’app', lock, 'primary')), about());
+    btn('Numéros utiles', () => needFamily(phones)), btn('Anniversaires', () => needFamily(birthdays)), btn('Mes favoris', () => favorites(ctx, profile)), btn('Avatar et couleur', changeLook),
+    session.spaces.famille && !session.spaces.budget && btn('Mes droits', () => myRights(ctx, profile)), session.spaces.budget && btn('Gestion', manage), btn('Contrôle de sécurité', check), btn('Verrouiller l’app', lock, 'primary')), about());
 }
+const needFamily = fn => session.spaces.famille ? fn(ctx, profile) : toast('Un parent doit d’abord t’ouvrir l’espace famille.');
 function changeLook() {
   const look = lookPicker(session.look);
   shell('profil', back(profile), h('h1', null, 'Avatar et couleur'), h('p', { class: 'hint' }, 'Visibles sur l’écran d’accueil, sans phrase secrète.'),
@@ -224,7 +228,7 @@ async function manage() {
   shell('gestion', back(profile), h('h1', null, 'Gestion'),
     h('section', null, h('h2', null, 'Membres'),
       h('ul', { class: 'list' }, people.map(m => h('li', null, h('span', { class: 'mini' }, disc(m.look, 36), m.nick),
-        m.role === 'attente' ? h('span', { class: 'actions' }, btn('Enfant', accept(m, 'enfant')), btn('Parent', accept(m, 'parent'))) : h('small', null, ROLES[m.role])))),
+        m.role === 'attente' ? h('span', { class: 'actions' }, btn('Enfant', accept(m, 'enfant')), btn('Parent', accept(m, 'parent'))) : h('span', { class: 'actions' }, h('small', null, ROLES[m.role]), m.role === 'enfant' && h('button', { type: 'button', 'aria-label': `Droits de ${m.nick}`, onclick: () => rights(ctx, m, manage) }, 'Droits'))))),
       h('p', { class: 'hint' }, 'Pour ajouter quelqu’un : le cadenas en haut à droite, puis « Créer mon profil ». Sa phrase ne passe jamais par ta session.')),
     h('section', null, h('h2', null, 'Planning'),
       h('div', { class: 'actions' }, btn('Congés', () => holidays(ctx, manage)), btn('Catégories de la famille', () => categories(ctx, 'famille', manage)))),

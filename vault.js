@@ -50,7 +50,7 @@ export async function unlock(id, phrase) {
   const mk = await masterByPhrase(p, phrase);
   const rawPriv = await C.open(await C.aesKey(mk), p.priv, `cle-privee|${id}`);
   mk.fill(0);
-  const session = { id, nick: p.nick, look: (await members()).find(m => m.id === id).look, pub: p.pub, priv: await C.importPriv(rawPriv), spaces: {} };
+  const session = { id, nick: p.nick, look: (await members()).find(m => m.id === id).look, pub: p.pub, priv: await C.importPriv(rawPriv), spaces: {}, rights: {} };
   rawPriv.fill(0);
   await loadSpaces(session);
   return session;
@@ -131,20 +131,48 @@ export async function listItems(session) {
     if (!space) return;
     try { items.push({ ...await C.openJson(session.spaces[space].key, r, ctxItem(r)), id: r.id, space }); } catch { damaged++; }
   }));
+  // Droits de la personne, relus à chaque lecture. Les parents les ont tous.
+  const mine = items.find(i => i.k === 'rights' && i.space === 'famille' && i.who === session.id)?.r || {};
+  session.rights = Object.fromEntries(Object.keys(RIGHTS).map(k => [k, !!session.spaces.budget || (mine[k] ?? RIGHTS[k])]));
   return { items, damaged };
 }
-// Un enfant ne modifie dans la famille que ce qu'il a créé. Tant qu'il n'y a pas de serveur,
-// cette règle est appliquée par l'app, pas par le chiffrement.
-export function mayEdit(session, item) {
-  if (item.space === 'prive' || session.spaces.budget) return true;
-  return item.k === 'event' ? item.by === session.id : item.k === 'busy' && item.who === session.id;
+// Droits de départ d'un enfant, réglables par les parents
+export const RIGHTS = { add: true, check: true, del: false, list: false, propose: true, menus: false, info: true, edit: false };
+const CHECK = ['done', 'doneAt', 'doneBy', 'due', 'prevDue', 'lastDone'];
+// Un enfant peut-il créer (sans old), modifier, ou supprimer (sans data) cet élément de la famille ?
+function permit(session, old, data) {
+  const r = session.rights, me = session.id, own = old?.by === me;
+  if (old && data && (data.k !== old.k || data.by !== old.by)) return false;
+  if (!old && 'by' in data && data.by !== me) return false;
+  switch ((old || data).k) {
+    case 'event': return !old || own;
+    case 'busy': return (old || data).who === me && (!data || data.who === me);
+    case 'cat': return !old && !data.cid;
+    case 'known': return !!data && r.add;
+    case 'li':
+      if (!old) return r.add;
+      if (own || r.del) return true;
+      return !!data && r.check && [...new Set([...Object.keys(old), ...Object.keys(data)])].every(k => k === 'id' || k === 'space' || CHECK.includes(k) || JSON.stringify(old[k]) === JSON.stringify(data[k]));
+    case 'list': return old ? own : r.list;
+    case 'meal': {
+      if (r.menus) return true;
+      if (old && !(own && old.status === 'prop')) return false;
+      return !data || (data.status === 'prop' && (!!old || r.propose));
+    }
+    case 'dish': case 'mrep': return r.menus;
+    case 'bday': case 'tel': return old ? own || r.edit : r.info;
+  }
+  return false; // congés, rayons, droits : parents seulement
 }
+// Tant qu'il n'y a pas de serveur, ces règles sont appliquées par l'app, pas par le chiffrement.
+export const mayEdit = (session, item) => item.space === 'prive' || !!session.spaces.budget || permit(session, item, null);
 export async function saveItems(session, { puts = [], dels = [] }) {
   const { items } = await listItems(session), old = Object.fromEntries(items.map(i => [i.id, i])), rows = [];
-  for (const id of [...dels, ...puts.map(p => p.id)]) if (old[id] && !mayEdit(session, old[id])) throw new Error('Seul un parent ou l’auteur peut modifier cet élément.');
+  const free = space => space !== 'famille' || !!session.spaces.budget;
+  for (const id of dels) if (old[id] && !free(old[id].space) && !permit(session, old[id], null)) throw new Error('Tu n’as pas le droit de supprimer cet élément.');
   for (const { id = C.newId(), space, data } of puts) {
-    if (space === 'famille' && !session.spaces.budget && (data.k === 'hol' || data.cid)) throw new Error('Réservé aux parents.');
     if (old[id] && old[id].space !== space) throw new Error('Opération impossible.');
+    if (!free(space) && !permit(session, old[id], data)) throw new Error('Tu n’as pas le droit de faire cette modification.');
     const row = { id, spaceId: session.spaces[space].id };
     rows.push(Object.assign(row, await C.sealJson(session.spaces[space].key, data, ctxItem(row))));
   }

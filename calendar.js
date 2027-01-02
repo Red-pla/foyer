@@ -1,6 +1,8 @@
 // Écrans du planning.
 import * as P from './planning.js';
 import * as V from './vault.js';
+import { de } from './food.js';
+import { editBday } from './info.js';
 import { disc, paint, tint } from './look.js';
 import { h, toast, btn, back, form, fail, field, secretInput } from './ui.js';
 
@@ -26,7 +28,9 @@ export async function load(ctx) {
     .concat(custom.filter(c => !c.cid).sort((a, b) => a.name.localeCompare(b.name)).map(c => ({ ...c, ref: c.id })));
   const members = people.filter(p => p.role !== 'attente' || p.id === ctx.session.id);
   return { items, damaged, cats, members, hols: items.filter(i => i.k === 'hol').sort((a, b) => a.from.localeCompare(b.from)),
-    events: items.filter(i => i.k === 'event'), busy: items.filter(i => i.k === 'busy'),
+    events: items.filter(i => i.k === 'event'), favs: items.filter(i => i.k === 'fav'),
+    // Un anniversaire se comporte comme un événement annuel d'une journée
+    bdays: items.filter(i => i.k === 'bday').map(b => ({ ...b, title: b.name, date: `${b.year || 2000}-${b.md}`, end: `${b.year || 2000}-${b.md}`, allDay: true, rep: { type: 'year' }, lead: '', born: b })), busy: items.filter(i => i.k === 'busy'),
     cat: ref => cats.find(c => c.ref === ref) || cats.find(c => c.ref === 'autre'),
     look: id => members.find(m => m.id === id)?.look || { a: 1, c: 5 },
     nick: id => members.find(m => m.id === id)?.nick || 'Ancien membre' };
@@ -36,9 +40,9 @@ export function visible(ctx, d, scope) {
   const mine = d.events.filter(e => e.space === 'prive');
   if (scope === 'prive') return mine;
   const own = st.priv ? new Set(mine.map(e => e.busyId)) : new Set();
-  return [...d.events.filter(e => e.space === 'famille'), ...d.busy.filter(b => !own.has(b.id)).map(b => ({ ...b, title: 'Occupé' })), ...(st.priv ? mine : [])];
+  return [...d.events.filter(e => e.space === 'famille'), ...d.bdays, ...d.busy.filter(b => !own.has(b.id)).map(b => ({ ...b, title: 'Occupé' })), ...(st.priv ? mine : [])];
 }
-export const titleOf = (d, o) => o.slot && (o.slot.person || o.slot.label) ? `${o.title} : ${o.slot.person ? d.nick(o.slot.person) : o.slot.label}` : o.title;
+export const titleOf = (d, o) => o.k === 'bday' ? `Anniversaire ${de(o.name)}${o.year && +o.date.slice(0, 4) > o.year ? ` (${+o.date.slice(0, 4) - o.year} ans)` : ''}` : o.slot && (o.slot.person || o.slot.label) ? `${o.title} : ${o.slot.person ? d.nick(o.slot.person) : o.slot.label}` : o.title;
 const timeOf = (o, day) => {
   if (o.allDay) return 'Journée';
   const before = day != null && o.s < day * P.DAY, end = o.stop ? P.hhmm(o.e) : '';
@@ -132,15 +136,15 @@ export async function calendar(ctx, scope) {
 
 // ---------- Rappels, seulement quand l'app est ouverte
 const seen = new Set();
-function dueNow(ctx, d, src) {
+export function dueNow(ctx, d, src) {
   const now = P.wallNow(), t = today(), me = ctx.session.id;
-  return P.expand(src, t, t + 1, d.hols).filter(o => o.remind && now >= o.s - o.remind && now < o.s && (!P.involved(o).length || P.involved(o).includes(me)));
+  return P.expand(src, t, t + 7, d.hols).filter(o => o.remind && now >= o.s - o.remind && now < o.s && (!P.involved(o).length || P.involved(o).includes(me)));
 }
 export async function tick(ctx) {
   if (!ctx.session.spaces.famille && !ctx.session.spaces.prive) return;
   const d = await load(ctx);
   if (!ctx.alive()) return;
-  for (const o of dueNow(ctx, d, d.events)) {
+  for (const o of dueNow(ctx, d, [...d.events, ...d.bdays])) {
     const k = `${o.id}|${o.key}`;
     if (!seen.has(k)) { seen.add(k); toast(`Rappel : ${titleOf(d, o)}${o.allDay ? '' : ` à ${P.hhmm(o.s)}`}`); }
   }
@@ -166,6 +170,7 @@ function repText(ev) {
   return t + (r.until ? `, jusqu’au ${short(r.until)}` : '') + (r.pause ? ', sauf congés et jours fériés' : '');
 }
 export function detail(ctx, d, o, scope) {
+  if (o.k === 'bday') return V.mayEdit(ctx.session, { ...o.born }) ? editBday(ctx, o.born, () => calendar(ctx, scope)) : toast('Seul un parent ou l’auteur peut modifier cet anniversaire.');
   const ev = o.ev, busy = o.k === 'busy', can = !busy && V.mayEdit(ctx.session, ev), home = () => calendar(ctx, scope);
   const act = (label, fn, cls) => btn(label, async () => { try { await fn(); } catch (x) { toast(x.message); } }, cls);
   const line = (k, v) => v && h('div', null, h('dt', null, k), h('dd', null, v));
@@ -181,6 +186,10 @@ export function detail(ctx, d, o, scope) {
       ev.space === 'famille' && !busy && line('Ajouté par', d.nick(ev.by))),
     busy && h('p', { class: 'hint' }, 'Seuls les horaires sont partagés. Le contenu reste dans l’espace privé de cette personne.'),
     !busy && !can && h('p', { class: 'hint' }, 'Seul un parent ou l’auteur peut modifier cet événement.'),
+    !busy && act('Enregistrer comme favori', async () => {
+      const { title, cat, allDay, start, stop, people, lead, remind, place, note, space } = o;
+      await V.saveItems(ctx.session, { puts: [{ space: 'prive', data: { k: 'fav', ev: { title, cat, allDay, start, stop, people, lead, remind, place, note, space, days: P.dn(o.end) - P.dn(o.date) } } }] }); toast('Ajouté à tes favoris.');
+    }, 'link'),
     can && h('div', { class: 'stack' },
       ev.rep && act('Modifier cette date seulement', () => edit(ctx, d, scope, o, true)),
       act(ev.rep ? 'Modifier toute la série' : 'Modifier', () => edit(ctx, d, scope, o)),
@@ -203,14 +212,14 @@ export function detail(ctx, d, o, scope) {
 
 // ---------- Formulaire
 const PRESETS = { '7-7': 'AAAAAAABBBBBBB', '2-2-3': 'AABBAAABBAABBB', '3-2': 'AAA--', '4-2': 'AAAA--', '2-2-4': 'AABB----' };
-export function edit(ctx, d, scope, o, single = false) {
-  const me = ctx.session.id, old = o?.ev, base = single ? o : old || {}, rep = base.rep;
-  const date0 = single ? o.date : old?.date || P.ds(st.day ?? today());
+export function edit(ctx, d, scope, o, single = false, fav = null) {
+  const me = ctx.session.id, old = o?.ev, n0 = st.day ?? today(), base = single ? o : old || (fav ? { ...fav, end: P.ds(n0 + fav.days) } : {}), rep = base.rep;
+  const date0 = single ? o.date : old?.date || P.ds(n0), where = old?.space || fav?.space || scope;
   const inp = (id, type, value, props) => h('input', { id, type, value: value ?? '', autocomplete: 'off', ...props });
   const $title = inp('ev-title', 'text', base.title, { maxlength: 80 }), $date = inp('ev-date', 'date', date0), $end = inp('ev-end', 'date', base.allDay ? base.end : date0);
   const $all = h('input', { id: 'ev-all', type: 'checkbox', checked: !!base.allDay }), $start = inp('ev-start', 'time', base.start ?? '18:00'), $stop = inp('ev-stop', 'time', base.start ? base.stop : '19:00');
   const canFam = !!ctx.session.spaces.famille;
-  const $space = h('select', { id: 'ev-space', disabled: !!old }, canFam && opt('famille', 'Toute la famille le voit', old?.space || scope), opt('prive', 'Privé : moi seulement', old?.space || scope));
+  const $space = h('select', { id: 'ev-space', disabled: !!old }, canFam && opt('famille', 'Toute la famille le voit', where), opt('prive', 'Privé : moi seulement', where));
   const $share = h('input', { id: 'ev-share', type: 'checkbox', checked: !!old?.busyId });
   const $cat = h('select', { id: 'ev-cat' }), $place = inp('ev-place', 'text', base.place, { maxlength: 120 }), $note = h('textarea', { id: 'ev-note', rows: 2, maxlength: 2000 }); $note.value = base.note || '';
   const fillCats = cur => $cat.replaceChildren(...d.cats.filter(c => (!c.archived || c.ref === cur) && (c.space === 'famille' || $space.value === 'prive')).map(c => opt(c.ref, c.name, cur)));
@@ -314,6 +323,7 @@ export function edit(ctx, d, scope, o, single = false) {
     st.day = P.dn(v.date); toast('Enregistré.'); await calendar(ctx, scope);
   };
   ctx.shell(scope, back(() => calendar(ctx, scope)), h('h1', null, single ? `Modifier le ${short(o.key)}` : old ? 'Modifier l’événement' : 'Nouvel événement'),
+    !old && d.favs.length > 0 && h('div', { class: 'chips', role: 'group', 'aria-label': 'Mes favoris' }, d.favs.map(x => h('button', { type: 'button', class: 'chip', 'aria-pressed': String(x.ev === fav), onclick: () => edit(ctx, d, scope, null, false, x.ev) }, x.ev.title))),
     form([field('ev-title', 'Titre', $title), !single && field('ev-space', 'Qui peut le voir ?', $space), F.share,
       field('ev-cat', 'Catégorie', $cat), btn('+ Nouvelle catégorie', () => { newCat.hidden = !newCat.hidden; }, 'link'), newCat,
       check($all, 'Journée entière'), field('ev-date', 'Date', $date), F.end, F.times, F.fam,

@@ -4,9 +4,10 @@
 import * as V from './vault.js';
 import * as P from './planning.js';
 import * as B from './budget.js';
+import { guessAisle } from './food.js';
 import { newPhrase, newCode } from './crypto.js';
 
-const KEY = 'foyer-demo-phrases-3';
+const KEY = 'foyer-demo-phrases-4';
 const saved = () => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } };
 export const demoPhrase = id => saved()[id];
 export const complete = people => people.length === 4 && people.every(p => p.role !== 'attente' && demoPhrase(p.id));
@@ -52,7 +53,17 @@ export async function buildDemo() {
     env('courses', 40000), env('loisirs', 10000), env('vacances', 15000, true), fix('Énergie fictive', 14500, 'energie', `${cur}-28`), fix('Assurance voiture', 60000, 'assurances', `${B.ms(i + 3)}-10`, { every: 12, smooth: true })];
   await V.saveItems(alex, { puts: [...common.map(data => ({ space: 'budget', data })), { id: loyer, space: 'budget', data: fix('Loyer fictif', 95000, 'logement', `${cur}-03`) },
     { id: giveId, space: 'budget', data: { ...op(20000, 'versement', at(2), '', Alex, 'in'), gift: true } }, { space: 'prive', data: { ...op(20000, 'versement', at(2), 'Ma part'), giveId } }] });
+  // Listes, menus, anniversaires et numéros
+  const t0 = P.dn(now), stamp = new Date().toISOString(), li = (by, list, text, more = {}) => ({ k: 'li', list, text, qty: '', done: false, by, at: stamp, ...(list === 'courses' && { aisle: guessAisle(text) }), ...more });
+  const pasta = V.newId(), soup = V.newId(), omelet = V.newId(), meal = (n, slot, text, dish = null, more = {}) => ({ k: 'meal', date: P.ds(t0 + n), slot, text, dish, status: 'ok', by: Alex, ...more });
+  const dish = (id, name, ings) => ({ id, data: { k: 'dish', name, by: Alex, ings: ings.map(([q, x]) => ({ q, t: x })) } });
+  const more = [li(Alex, 'courses', 'Lait', { qty: '2' }), li(Alex, 'courses', 'Pain'), li(Sam, 'courses', 'Pommes', { qty: '1 kg' }), li(Sam, 'courses', 'Dentifrice'), li(Alex, 'courses', 'Jus d’orange', { done: true, doneAt: now }),
+    li(Alex, 'taches', 'Sortir les poubelles', { due: now, anchor: now, rep: 'week', lead: Sam }), li(Alex, 'taches', 'Ranger la chambre', { due: now, lead: Max }), li(Sam, 'taches', 'Réserver les vacances'),
+    meal(0, 'soir', 'Pâtes aux légumes', pasta), meal(1, 'midi', 'Soupe de carottes', soup), meal(1, 'soir', 'Omelette', omelet), { k: 'mrep', slot: 'matin', days: [0, 1, 2, 3, 4], from: P.ds(mon - 7), text: 'Céréales et fruits', dish: null, by: Alex },
+    { k: 'bday', name: 'Mamie', md: P.ds(t0 + 5).slice(5), year: 1950, remind: 10080, by: Alex }, { k: 'tel', name: 'École fictive', phone: '000 00 00 00', note: 'numéro inventé', by: Alex }];
+  await V.saveItems(alex, { puts: [dish(pasta, 'Pâtes aux légumes', [['400 g', 'pâtes'], ['2', 'courgettes'], ['', 'parmesan']]), dish(soup, 'Soupe de carottes', [['1 kg', 'carottes'], ['2', 'oignons']]), dish(omelet, 'Omelette', [['6', 'œufs'], ['1', 'oignon']]),
+    ...more.map(data => ({ data }))].map(x => ({ space: 'famille', ...x })) });
   const lou = await V.unlock(Lou, phrases[Lou]);
-  await V.saveItems(lou, { puts: [{ space: 'prive', data: ev(Lou, 'Écrire dans mon journal', 'autre', day(6), '20:00', '', { people: [Lou] }) },
+  await V.saveItems(lou, { puts: [{ space: 'famille', data: meal(2, 'soir', 'Crêpes', null, { status: 'prop', by: Lou }) }, { space: 'prive', data: ev(Lou, 'Écrire dans mon journal', 'autre', day(6), '20:00', '', { people: [Lou] }) },
     ...[[2000, 'revenu', at(1), 'Argent de poche', 'in'], [650, 'loisirs', at(5), 'Bande dessinée', 'out']].map(([cents, cat, date, note, kind]) => ({ space: 'prive', data: { ...op(cents, cat, date, note, '', kind), by: Lou } }))] });
 }
